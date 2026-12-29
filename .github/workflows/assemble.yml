@@ -1,0 +1,35 @@
+name: Assemble Windows release
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Download verified parts and restore the original ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="repos/Art0wed/Sector07-Releases"
+          file=Sector07-Update20-Windows-x64.zip
+          expected=54768218ecef7dd6c2dc9ea8ee0c5ea9778b25a4ca2471353656059bc4fc917d
+          test "$(gh api "$repo/releases/502873655" --jq '.draft')" = true
+          test "$(gh api "$repo/releases/502940240" --jq '.draft')" = true
+          gh api "$repo/releases/502940240/assets?per_page=100" > assets.json
+          for n in $(seq 0 52); do
+            part=$(printf "part%03d" "$n")
+            id=$(jq -er --arg p "$part" '.[] | select(.name==$p and .state=="uploaded") | .id' assets.json)
+            gh api "$repo/releases/assets/$id" -H 'Accept: application/octet-stream' > "$part"
+          done
+          cat part??? > "$file"
+          echo "$expected  $file" | sha256sum -c -
+          unzip -tq "$file"
+          curl --silent --show-error --fail --request POST \
+            -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/zip' \
+            --data-binary "@$file" "https://uploads.github.com/$repo/releases/502873655/assets?name=$file" > uploaded.json
+          test "$(jq -r '.digest' uploaded.json)" = "sha256:$expected"
+          jq '{size, digest, state}' uploaded.json
