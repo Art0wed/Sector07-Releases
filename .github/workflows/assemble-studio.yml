@@ -1,0 +1,59 @@
+name: Verify and assemble SECTOR 07
+run-name: Assemble ${{ inputs.target }}
+on:
+  workflow_dispatch:
+    inputs:
+      target: {type: string, required: true}
+      staging: {type: string, required: true}
+      count: {type: string, required: true}
+      bytes: {type: string, required: true}
+      digest: {type: string, required: true}
+      filename: {type: string, required: true}
+permissions:
+  contents: write
+concurrency:
+  group: assemble-${{ inputs.target }}
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'Art0wed/Sector07-Releases' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check both drafts and all parts, then verify the exact ZIP
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.target }}
+          STAGING: ${{ inputs.staging }}
+          COUNT: ${{ inputs.count }}
+          BYTES: ${{ inputs.bytes }}
+          DIGEST: ${{ inputs.digest }}
+          FILE: ${{ inputs.filename }}
+        run: |
+          set -euo pipefail
+          repo="repos/Art0wed/Sector07-Releases"
+          [[ $TARGET =~ ^[0-9]+$ && $STAGING =~ ^[0-9]+$ && $STAGING != "$TARGET" ]]
+          [[ $DIGEST =~ ^[0-9a-f]{64}$ && $COUNT =~ ^[1-9][0-9]?$ && $BYTES =~ ^[1-9][0-9]{0,9}$ ]]
+          [[ $FILE =~ ^Sector07-([0-9]+\.[0-9]+\.[0-9]+)-Windows-x64\.zip$ ]]
+          tag="v${BASH_REMATCH[1]}"
+          [[ $BYTES -lt 2147483648 ]]
+          gh api "$repo/releases/$TARGET" | jq -e --arg tag "$tag" '.draft and .tag_name==$tag and (.assets|length)==0' >/dev/null
+          gh api "$repo/releases/$STAGING" | jq -e --arg tag "upload-$DIGEST" '.draft and .tag_name==$tag' >/dev/null
+          gh api "$repo/releases/$STAGING/assets?per_page=100" > assets.json
+          for n in $(seq 0 $((COUNT-1))); do
+            part=$(printf "part%03d" "$n")
+            id=$(jq -er --arg p "$part" '.[] | select(.name==$p and .state=="uploaded") | .id' assets.json)
+            [[ $id =~ ^[0-9]+$ ]]
+            gh api "$repo/releases/assets/$id" -H 'Accept: application/octet-stream' > "$part"
+            jq -r --arg p "$part" '.[]|select(.name==$p)|(.digest|ltrimstr("sha256:"))+"  "+$p' assets.json | sha256sum -c -
+          done
+          cat part??? > "$FILE"
+          test "$(stat -c %s "$FILE")" = "$BYTES"
+          echo "$DIGEST  $FILE" | sha256sum -c -
+          unzip -tq "$FILE"
+          curl --silent --show-error --fail --request POST -T "$FILE" \
+            -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/zip' \
+            "https://uploads.github.com/$repo/releases/$TARGET/assets?name=$FILE" > uploaded.json
+          test "$(jq -r '.digest' uploaded.json)" = "sha256:$DIGEST"
+          test "$(jq -r '.size' uploaded.json)" = "$BYTES"
